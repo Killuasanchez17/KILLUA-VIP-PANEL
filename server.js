@@ -59,6 +59,7 @@ async function updateExpired() {
 
 function dbError(res, error) {
   console.error("Supabase error:", error);
+
   return res.status(500).json({
     message: "Database error",
     error: error.message
@@ -69,6 +70,7 @@ app.get("/", (req, res) => {
   res.send("KILLUA VIP API ONLINE");
 });
 
+// ADMIN: GET ALL KEYS
 app.get("/api/admin/keys", adminAuth, async (req, res) => {
   try {
     await updateExpired();
@@ -86,6 +88,7 @@ app.get("/api/admin/keys", adminAuth, async (req, res) => {
   }
 });
 
+// ADMIN: GENERATE KEY
 app.post("/api/admin/generate", adminAuth, async (req, res) => {
   try {
     const { duration, unit } = req.body;
@@ -146,6 +149,7 @@ app.post("/api/admin/generate", adminAuth, async (req, res) => {
   }
 });
 
+// ADMIN: PAUSE KEY
 app.post("/api/admin/keys/:id/pause", adminAuth, async (req, res) => {
   try {
     await updateExpired();
@@ -179,6 +183,7 @@ app.post("/api/admin/keys/:id/pause", adminAuth, async (req, res) => {
   }
 });
 
+// ADMIN: RESUME KEY
 app.post("/api/admin/keys/:id/resume", adminAuth, async (req, res) => {
   try {
     await updateExpired();
@@ -218,6 +223,7 @@ app.post("/api/admin/keys/:id/resume", adminAuth, async (req, res) => {
   }
 });
 
+// ADMIN: DELETE KEY
 app.delete("/api/admin/keys/:id", adminAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -239,9 +245,10 @@ app.delete("/api/admin/keys/:id", adminAuth, async (req, res) => {
   }
 });
 
+// LICENSE VALIDATION + 1 KEY = 1 DEVICE
 app.post("/api/validate", async (req, res) => {
   try {
-    const { key } = req.body;
+    const { key, hwid } = req.body;
 
     if (typeof key !== "string" || !key.trim()) {
       return res.status(400).json({
@@ -249,6 +256,19 @@ app.post("/api/validate", async (req, res) => {
         message: "License key required"
       });
     }
+
+    if (
+      typeof hwid !== "string" ||
+      !hwid.trim() ||
+      hwid.trim().length > 200
+    ) {
+      return res.status(400).json({
+        valid: false,
+        message: "Device ID required"
+      });
+    }
+
+    const deviceId = hwid.trim();
 
     await updateExpired();
 
@@ -287,17 +307,65 @@ app.post("/api/validate", async (req, res) => {
       });
     }
 
-    res.json({
+    // CHECK EXISTING DEVICE
+    if (license.hwid !== null) {
+      if (license.hwid !== deviceId) {
+        return res.status(403).json({
+          valid: false,
+          message: "Device mismatch"
+        });
+      }
+    } else {
+      // FIRST LOGIN: BIND DEVICE
+      const { data: bound, error: bindError } =
+        await supabase
+          .from("licenses")
+          .update({ hwid: deviceId })
+          .eq("id", license.id)
+          .is("hwid", null)
+          .eq("status", "active")
+          .select("id")
+          .maybeSingle();
+
+      if (bindError) return dbError(res, bindError);
+
+      if (!bound) {
+        const { data: latest, error: checkError } =
+          await supabase
+            .from("licenses")
+            .select("hwid, status")
+            .eq("id", license.id)
+            .maybeSingle();
+
+        if (checkError) return dbError(res, checkError);
+
+        if (
+          !latest ||
+          latest.hwid !== deviceId ||
+          latest.status !== "active"
+        ) {
+          return res.status(403).json({
+            valid: false,
+            message: "Device mismatch or license inactive"
+          });
+        }
+      }
+    }
+
+    return res.json({
       status: "success",
       valid: true,
       message: "License accepted",
+      deviceBound: true,
       expiresAt: Date.parse(license.expires_at)
     });
+
   } catch (error) {
     return dbError(res, error);
   }
 });
 
+// TEST PAGE
 app.get("/test", (req, res) => {
   res.sendFile(path.join(__dirname, "test.html"));
 });
